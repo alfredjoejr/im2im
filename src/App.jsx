@@ -169,7 +169,7 @@ function App() {
       }
     };
     poll();
-    const timer = setInterval(poll, 750);
+    const timer = setInterval(poll, 2000);
     return () => {
       active = false;
       clearInterval(timer);

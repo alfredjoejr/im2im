@@ -1,11 +1,21 @@
 import React, { useEffect, useRef, useState } from "react";
 
+const MODE_PRESETS = {
+  "text-to-image": { steps: 25, loraWeight: 1.0 },
+  "image-to-image": { steps: 25, loraWeight: 0.8 },
+  "multi-reference": { steps: 40, loraWeight: 0.4 },
+};
+
+const MAX_REF_IMAGES = 6;
+
 const INITIAL_SETTINGS = {
   width: 1024,
   height: 1024,
   steps: 25,
   guidance: 4,
+  loraWeight: 1.0,
   seed: 42,
+  lockAspect: true,
 };
 
 async function responseError(response) {
@@ -18,12 +28,24 @@ async function responseError(response) {
 }
 
 function ModeIcon({ mode }) {
-  return mode === "text-to-image" ? (
-    <svg viewBox="0 0 20 20" aria-hidden="true">
-      <path d="M4 3.5h12A1.5 1.5 0 0 1 17.5 5v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15V5A1.5 1.5 0 0 1 4 3.5Z" />
-      <path d="m3.5 13 3.7-3.8 2.5 2.5 2.1-2.1 4.7 4.5M13 6.5h.01" />
-    </svg>
-  ) : (
+  if (mode === "text-to-image") {
+    return (
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M4 3.5h12A1.5 1.5 0 0 1 17.5 5v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15V5A1.5 1.5 0 0 1 4 3.5Z" />
+        <path d="m3.5 13 3.7-3.8 2.5 2.5 2.1-2.1 4.7 4.5M13 6.5h.01" />
+      </svg>
+    );
+  }
+  if (mode === "multi-reference") {
+    return (
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <rect x="2.5" y="5.5" width="11" height="11" rx="1.5" />
+        <path d="M6.5 3.5h9.5A1.5 1.5 0 0 1 17.5 5v9.5" />
+        <path d="M6 12.5 8.2 10l1.8 1.8 2-2.3" />
+      </svg>
+    );
+  }
+  return (
     <svg viewBox="0 0 20 20" aria-hidden="true">
       <path d="M10 2.5v4m0 7v4m7.5-7.5h-4m-7 0h-4m12.8-5.3-2.8 2.8m-5 5-2.8 2.8m10.6 0-2.8-2.8m-5-5L5.7 3.7" />
       <circle cx="10" cy="10" r="3" />
@@ -37,6 +59,7 @@ const DEFAULT_API_KEY = (import.meta.env.VITE_API_KEY || "").trim();
 function App() {
   const [mode, setMode] = useState("text-to-image");
   const [settings, setSettings] = useState(INITIAL_SETTINGS);
+  const [negativePrompt, setNegativePrompt] = useState("");
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
   const [apiToken, setApiToken] = useState(DEFAULT_API_KEY);
   const [connected, setConnected] = useState(false);
@@ -45,6 +68,7 @@ function App() {
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
+  const [refItems, setRefItems] = useState([]);
   const [resultUrl, setResultUrl] = useState("");
   const [generating, setGenerating] = useState(false);
   const [generationError, setGenerationError] = useState("");
@@ -53,6 +77,9 @@ function App() {
     () => localStorage.getItem("im2im-theme") || "light",
   );
   const fileInput = useRef(null);
+  const multiFileInput = useRef(null);
+  const refItemsLatest = useRef(refItems);
+  refItemsLatest.current = refItems;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -71,14 +98,48 @@ function App() {
 
   useEffect(
     () => () => {
+      refItemsLatest.current.forEach((item) => URL.revokeObjectURL(item.url));
+    },
+    [],
+  );
+
+  useEffect(
+    () => () => {
       if (resultUrl) URL.revokeObjectURL(resultUrl);
     },
     [resultUrl],
   );
 
+  function switchMode(nextMode) {
+    setMode(nextMode);
+    setGenerationError("");
+    const preset = MODE_PRESETS[nextMode];
+    if (preset) {
+      setSettings((current) => ({
+        ...current,
+        steps: preset.steps,
+        loraWeight: preset.loraWeight,
+      }));
+    }
+  }
+
   function updateSetting(event) {
-    const { name, value } = event.target;
-    setSettings((current) => ({ ...current, [name]: Number(value) }));
+    const { name, value, type, checked } = event.target;
+    setSettings((current) => ({
+      ...current,
+      [name]: type === "checkbox" ? checked : Number(value),
+    }));
+  }
+
+  function validateImageFile(candidate) {
+    const validTypes = ["image/png", "image/jpeg", "image/webp"];
+    if (!validTypes.includes(candidate.type)) {
+      return "Choose PNG, JPG or WebP images only.";
+    }
+    if (candidate.size > 20 * 1024 * 1024) {
+      return "Each image must be 20 MB or smaller.";
+    }
+    return "";
   }
 
   function changeFile(nextFile) {
@@ -88,20 +149,68 @@ function App() {
       if (fileInput.current) fileInput.current.value = "";
       return;
     }
-    const validTypes = ["image/png", "image/jpeg", "image/webp"];
-    if (!validTypes.includes(nextFile.type)) {
+    const error = validateImageFile(nextFile);
+    if (error) {
       setFile(null);
       if (fileInput.current) fileInput.current.value = "";
-      setGenerationError("Choose a PNG, JPG or WebP image.");
-      return;
-    }
-    if (nextFile.size > 20 * 1024 * 1024) {
-      setFile(null);
-      if (fileInput.current) fileInput.current.value = "";
-      setGenerationError("Image must be 20 MB or smaller.");
+      setGenerationError(error);
       return;
     }
     setFile(nextFile);
+  }
+
+  function addRefFiles(fileList) {
+    setGenerationError("");
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+
+    for (const candidate of incoming) {
+      const error = validateImageFile(candidate);
+      if (error) {
+        setGenerationError(error);
+        if (multiFileInput.current) multiFileInput.current.value = "";
+        return;
+      }
+    }
+
+    setRefItems((current) => {
+      const remainingSlots = MAX_REF_IMAGES - current.length;
+      if (remainingSlots <= 0) {
+        setGenerationError(`You can add up to ${MAX_REF_IMAGES} reference images.`);
+        return current;
+      }
+      const accepted = incoming.slice(0, remainingSlots).map((itemFile) => ({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file: itemFile,
+        url: URL.createObjectURL(itemFile),
+      }));
+      if (incoming.length > remainingSlots) {
+        setGenerationError(`Only the first ${MAX_REF_IMAGES} images were kept.`);
+      }
+      return [...current, ...accepted];
+    });
+
+    if (multiFileInput.current) multiFileInput.current.value = "";
+  }
+
+  function removeRefItem(id) {
+    setGenerationError("");
+    setRefItems((current) => {
+      const target = current.find((item) => item.id === id);
+      if (target) URL.revokeObjectURL(target.url);
+      return current.filter((item) => item.id !== id);
+    });
+  }
+
+  function moveRefItem(index, direction) {
+    setRefItems((current) => {
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= current.length) return current;
+      const copy = [...current];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(nextIndex, 0, moved);
+      return copy;
+    });
   }
 
   async function connectToServer(rawEndpoint, rawToken) {
@@ -191,18 +300,34 @@ function App() {
       setGenerationError("Choose an input image first.");
       return;
     }
+    if (mode === "multi-reference" && refItems.length < 2) {
+      setGenerationError("Add at least 2 reference images (Image 1, Image 2…).");
+      return;
+    }
 
     const formData = new FormData();
     formData.set("mode", mode);
     formData.set("prompt", prompt.trim());
+    formData.set("negative_prompt", negativePrompt.trim());
     formData.set("steps", String(settings.steps));
     formData.set("guidance", String(settings.guidance));
+    formData.set("lora_weight", String(settings.loraWeight));
     formData.set("seed", String(settings.seed));
+
     if (mode === "text-to-image") {
       formData.set("width", String(settings.width));
       formData.set("height", String(settings.height));
-    } else {
+    } else if (mode === "image-to-image") {
       formData.set("image", file);
+    } else {
+      formData.set("lock_aspect", String(settings.lockAspect));
+      if (!settings.lockAspect) {
+        formData.set("width", String(settings.width));
+        formData.set("height", String(settings.height));
+      }
+      refItems.forEach((item) => {
+        formData.append("images", item.file);
+      });
     }
 
     setProgress({ percent: 0, step: 0, total: settings.steps, stage: "encoding" });
@@ -264,7 +389,7 @@ function App() {
         <div className="intro-copy">
           <span className="kicker"><span className="sparkle">✳</span> QWEN IMAGE 2.1</span>
           <h1>Bring your ideas<br />into <span>focus.</span></h1>
-          <p>Generate a new image or reimagine one you already have.</p>
+          <p>Generate a new image, edit one, or fuse multiple references seamlessly.</p>
         </div>
         <div className="intro-art" aria-hidden="true">
           <span className="art-orbit orbit-one" />
@@ -280,7 +405,7 @@ function App() {
           <span className="connect-icon" aria-hidden="true">↗</span>
           <div>
             <h2>Connect your Colab</h2>
-            <p>Run the new notebook, then paste its URL and API key.</p>
+            <p>Run the notebook, then connect with its URL and API key.</p>
           </div>
         </div>
         <form className="connect-form" onSubmit={connect}>
@@ -315,7 +440,7 @@ function App() {
         {connectError && <p className="inline-error">{connectError}</p>}
       </section>
 
-      <section className="workspace">
+      <div className="workspace">
         <form className="create-panel" onSubmit={generate}>
           <div className="panel-heading">
             <div>
@@ -328,15 +453,13 @@ function App() {
             {[
               ["text-to-image", "Text to image"],
               ["image-to-image", "Image to image"],
+              ["multi-reference", "Multi-image"],
             ].map(([value, label]) => (
               <button
                 className={`mode-tab ${mode === value ? "active" : ""}`}
                 key={value}
                 type="button"
-                onClick={() => {
-                  setMode(value);
-                  setGenerationError("");
-                }}
+                onClick={() => switchMode(value)}
                 aria-pressed={mode === value}
               >
                 <ModeIcon mode={value} />
@@ -380,22 +503,133 @@ function App() {
             </div>
           )}
 
+          {mode === "multi-reference" && (
+            <div
+              className="upload-box multi-upload-box"
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                event.preventDefault();
+                addRefFiles(event.dataTransfer.files);
+              }}
+            >
+              <input
+                ref={multiFileInput}
+                className="sr-only"
+                type="file"
+                multiple
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(event) => addRefFiles(event.target.files)}
+              />
+              {refItems.length === 0 ? (
+                <button className="upload-prompt" type="button" onClick={() => multiFileInput.current?.click()}>
+                  <span className="upload-symbol">↑</span>
+                  <span>
+                    <strong>Add reference images (Image 1, Image 2…)</strong>
+                    <small>Drop 2–6 images · Image 1 sets base subject &amp; aspect ratio</small>
+                  </span>
+                </button>
+              ) : (
+                <div className="ref-grid">
+                  {refItems.map((item, index) => (
+                    <div className="ref-card" key={item.id}>
+                      <img className="ref-thumb" src={item.url} alt={`Image ${index + 1}`} />
+                      <span className="ref-badge">Image {index + 1}</span>
+                      <div className="ref-controls">
+                        <button
+                          type="button"
+                          className="ref-btn"
+                          onClick={() => moveRefItem(index, -1)}
+                          disabled={index === 0}
+                          aria-label={`Move Image ${index + 1} earlier`}
+                          title="Move left"
+                        >
+                          ←
+                        </button>
+                        <button
+                          type="button"
+                          className="ref-btn"
+                          onClick={() => moveRefItem(index, 1)}
+                          disabled={index === refItems.length - 1}
+                          aria-label={`Move Image ${index + 1} later`}
+                          title="Move right"
+                        >
+                          →
+                        </button>
+                        <button
+                          type="button"
+                          className="ref-btn ref-remove"
+                          onClick={() => removeRefItem(item.id)}
+                          aria-label={`Remove Image ${index + 1}`}
+                          title="Remove"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {refItems.length < MAX_REF_IMAGES && (
+                    <button
+                      className="ref-add-tile"
+                      type="button"
+                      onClick={() => multiFileInput.current?.click()}
+                    >
+                      <span>+</span>
+                      <small>Image {refItems.length + 1}</small>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <label className="field-label" htmlFor="prompt">Your prompt</label>
           <textarea
             id="prompt"
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
-            placeholder={mode === "text-to-image"
-              ? "Describe the image you want to create…"
-              : "Describe how you want to change the image…"}
+            placeholder={
+              mode === "text-to-image"
+                ? "Describe the image you want to create…"
+                : mode === "multi-reference"
+                  ? "Refer to Image 1, Image 2, Image 3… e.g. 'Studio photo of the model from Image 1 wearing the top from Image 2 and skirt from Image 3, keeping exact face and pose from Image 1'"
+                  : "Describe how you want to change the image…"
+            }
             rows={5}
             maxLength={4000}
           />
 
           <details className="settings">
-            <summary><span>Generation settings</span><span className="settings-summary">Optional</span></summary>
+            <summary>
+              <span>Generation settings</span>
+              <span className="settings-summary">
+                LoRA {settings.loraWeight} · {settings.steps} steps
+              </span>
+            </summary>
             <div className="settings-grid">
-              {mode === "text-to-image" && (
+              <label className="full-span">
+                Negative prompt
+                <input
+                  type="text"
+                  value={negativePrompt}
+                  onChange={(event) => setNegativePrompt(event.target.value)}
+                  placeholder="Optional · e.g. blurred lace, changed face, altered pose, low quality"
+                  maxLength={1000}
+                />
+              </label>
+
+              {mode === "multi-reference" && (
+                <label className="full-span checkbox-row">
+                  <input
+                    type="checkbox"
+                    name="lockAspect"
+                    checked={settings.lockAspect}
+                    onChange={updateSetting}
+                  />
+                  <span>Lock output aspect ratio to Image 1 (×32)</span>
+                </label>
+              )}
+
+              {(mode === "text-to-image" || (mode === "multi-reference" && !settings.lockAspect)) && (
                 <>
                   <label>Width
                     <select name="width" value={settings.width} onChange={updateSetting}>
@@ -409,13 +643,17 @@ function App() {
                   </label>
                 </>
               )}
+
               <label>Steps
-                <input name="steps" type="number" min="1" max="50" value={settings.steps} onChange={updateSetting} />
+                <input name="steps" type="number" min="1" max="60" value={settings.steps} onChange={updateSetting} />
               </label>
               <label>Guidance
                 <input name="guidance" type="number" min="1" max="10" step="0.5" value={settings.guidance} onChange={updateSetting} />
               </label>
-              <label className="seed-setting">Seed
+              <label>LoRA strength
+                <input name="loraWeight" type="number" min="0" max="1.5" step="0.05" value={settings.loraWeight} onChange={updateSetting} />
+              </label>
+              <label>Seed
                 <input name="seed" type="number" min="0" max="4294967295" value={settings.seed} onChange={updateSetting} />
               </label>
             </div>
@@ -469,11 +707,11 @@ function App() {
             </div>
           )}
         </section>
-      </section>
+      </div>
 
       <footer>
         <span>Im2Im Studio</span>
-        <span>GPU powered by your Colab runtime</span>
+        <span>Colab GPU backend · ngrok tunnel</span>
       </footer>
     </main>
   );

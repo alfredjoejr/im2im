@@ -5,7 +5,9 @@ const MODELS = [
     id: "qwen-2.1",
     label: "Qwen Image 2.1 · Omni",
     kicker: "QWEN IMAGE 2.1 · OMNI UNCENSORED",
+    mediaKind: "image",
     supportsMultiRef: true,
+    hasLora: true,
     presets: {
       "text-to-image": { steps: 25, guidance: 4, loraWeight: 1.0, strength: 0.75 },
       "image-to-image": { steps: 25, guidance: 4, loraWeight: 0.8, strength: 0.75 },
@@ -16,12 +18,42 @@ const MODELS = [
     id: "flux-1-uncensored",
     label: "FLUX.1 Dev · Uncensored",
     kicker: "FLUX.1 DEV (12B) · ABLITERATED + LORA",
+    mediaKind: "image",
     supportsMultiRef: false,
+    hasLora: true,
     presets: {
       "text-to-image": { steps: 28, guidance: 3.5, loraWeight: 0.85, strength: 0.75 },
       "image-to-image": { steps: 28, guidance: 3.5, loraWeight: 0.85, strength: 0.75 },
     },
   },
+  {
+    id: "wan-2.2",
+    label: "Wan 2.2 · Video (5B)",
+    kicker: "WAN 2.2 TI2V (5B) · TEXT & IMAGE TO VIDEO",
+    mediaKind: "video",
+    supportsMultiRef: false,
+    hasLora: false,
+    presets: {
+      "text-to-image": { steps: 30, guidance: 5.0, loraWeight: 1.0, strength: 0.75 },
+      "image-to-image": { steps: 35, guidance: 3.5, loraWeight: 1.0, strength: 0.75 },
+    },
+  },
+];
+
+const VIDEO_SIZES = [
+  { value: "832x480", label: "832 × 480 · Landscape 480p" },
+  { value: "480x832", label: "480 × 832 · Portrait 480p" },
+  { value: "640x640", label: "640 × 640 · Square" },
+  { value: "1280x704", label: "1280 × 704 · Landscape 720p" },
+  { value: "704x1280", label: "704 × 1280 · Portrait 720p" },
+];
+
+const VIDEO_FRAME_OPTIONS = [
+  { value: 49, label: "~2 sec (49 frames)" },
+  { value: 81, label: "~3.4 sec (81 frames)" },
+  { value: 121, label: "~5 sec (121 frames)" },
+  { value: 161, label: "~6.7 sec (161 frames)" },
+  { value: 241, label: "~10 sec (241 frames)" },
 ];
 
 const MAX_REF_IMAGES = 6;
@@ -29,6 +61,9 @@ const MAX_REF_IMAGES = 6;
 const INITIAL_SETTINGS = {
   width: 1024,
   height: 1024,
+  videoSize: "832x480",
+  videoTier: "480p",
+  numFrames: 81,
   steps: 25,
   guidance: 4,
   loraWeight: 1.0,
@@ -46,7 +81,23 @@ async function responseError(response) {
   }
 }
 
-function ModeIcon({ mode }) {
+function ModeIcon({ mode, isVideo }) {
+  if (isVideo && mode === "text-to-image") {
+    return (
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <rect x="2.5" y="4" width="11.5" height="12" rx="1.8" />
+        <path d="m14 8.5 3.5-2v7l-3.5-2" />
+      </svg>
+    );
+  }
+  if (isVideo && mode === "image-to-image") {
+    return (
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <rect x="2.5" y="4" width="15" height="12" rx="1.8" />
+        <path d="m8.5 7.5 4.5 2.5-4.5 2.5Z" />
+      </svg>
+    );
+  }
   if (mode === "text-to-image") {
     return (
       <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -94,6 +145,7 @@ function App() {
   const [previewUrl, setPreviewUrl] = useState("");
   const [refItems, setRefItems] = useState([]);
   const [resultUrl, setResultUrl] = useState("");
+  const [resultMediaType, setResultMediaType] = useState("image");
   const [generating, setGenerating] = useState(false);
   const [generationError, setGenerationError] = useState("");
   const [progress, setProgress] = useState({ percent: 0, step: 0, total: 0, stage: "idle" });
@@ -106,6 +158,7 @@ function App() {
   refItemsLatest.current = refItems;
 
   const currentModelConfig = MODELS.find((m) => m.id === selectedModel) || MODELS[0];
+  const isVideoModel = currentModelConfig.mediaKind === "video";
   const isSwitchingModel = Boolean(switchingTo);
 
   useEffect(() => {
@@ -200,6 +253,7 @@ function App() {
       : mode;
 
     setSelectedModel(nextModelId);
+    setGenerationError("");
     if (resolvedMode !== mode) {
       setMode(resolvedMode);
     }
@@ -210,7 +264,6 @@ function App() {
     }
   }
 
-  // Poll /health while a background model switch is in progress on Colab
   useEffect(() => {
     if (!switchingTo || !connected || !endpoint) return undefined;
     let alive = true;
@@ -253,9 +306,10 @@ function App() {
 
   function updateSetting(event) {
     const { name, value, type, checked } = event.target;
+    const stringFields = new Set(["videoSize", "videoTier"]);
     setSettings((current) => ({
       ...current,
-      [name]: type === "checkbox" ? checked : Number(value),
+      [name]: type === "checkbox" ? checked : stringFields.has(name) ? value : Number(value),
     }));
   }
 
@@ -463,7 +517,17 @@ function App() {
     formData.set("strength", String(settings.strength));
     formData.set("seed", String(settings.seed));
 
-    if (mode === "text-to-image") {
+    if (isVideoModel) {
+      formData.set("num_frames", String(settings.numFrames));
+      if (mode === "text-to-image") {
+        const [vw, vh] = settings.videoSize.split("x").map(Number);
+        formData.set("width", String(vw));
+        formData.set("height", String(vh));
+      } else {
+        formData.set("video_tier", settings.videoTier);
+        formData.set("image", file);
+      }
+    } else if (mode === "text-to-image") {
       formData.set("width", String(settings.width));
       formData.set("height", String(settings.height));
     } else if (mode === "image-to-image") {
@@ -491,11 +555,15 @@ function App() {
         body: formData,
       });
       if (!response.ok) throw new Error(await responseError(response));
-      if (!response.headers.get("content-type")?.startsWith("image/")) {
+      const contentType = response.headers.get("content-type") || "";
+      const isVideoResp = contentType.startsWith("video/");
+      const isImageResp = contentType.startsWith("image/");
+      if (!isVideoResp && !isImageResp) {
         throw new Error("Colab returned an unexpected response.");
       }
       setActiveBackendModel(selectedModel);
       const nextResult = URL.createObjectURL(await response.blob());
+      setResultMediaType(isVideoResp ? "video" : "image");
       setResultUrl((previous) => {
         if (previous) URL.revokeObjectURL(previous);
         return nextResult;
@@ -513,6 +581,10 @@ function App() {
   }
 
   const busy = generating || isSwitchingModel;
+
+  const settingsSummaryText = isVideoModel
+    ? `${settings.numFrames} frames · ${settings.steps} steps`
+    : `LoRA ${settings.loraWeight} · ${settings.steps} steps`;
 
   return (
     <main className="app-shell">
@@ -540,8 +612,8 @@ function App() {
       <section className="intro">
         <div className="intro-copy">
           <span className="kicker"><span className="sparkle">✳</span> {currentModelConfig.kicker}</span>
-          <h1>Bring your ideas<br />into <span>focus.</span></h1>
-          <p>Switch seamlessly between Qwen Image 2.1 and FLUX.1 Dev Uncensored.</p>
+          <h1>Bring your ideas<br />into <span>{isVideoModel ? "motion." : "focus."}</span></h1>
+          <p>Switch seamlessly between Qwen 2.1, FLUX.1 Uncensored, and Wan 2.2 Video.</p>
         </div>
         <div className="intro-art" aria-hidden="true">
           <span className="art-orbit orbit-one" />
@@ -597,7 +669,7 @@ function App() {
           <div className="panel-heading">
             <div>
               <span className="kicker">CREATE</span>
-              <h2>Make an image</h2>
+              <h2>{isVideoModel ? "Make a video" : "Make an image"}</h2>
             </div>
             <div className="model-selector-wrap">
               <label className="sr-only" htmlFor="model-select">Active AI model</label>
@@ -616,10 +688,10 @@ function App() {
             </div>
           </div>
 
-          <div className="mode-tabs" role="group" aria-label="Image mode">
+          <div className="mode-tabs" role="group" aria-label="Generation mode">
             {[
-              ["text-to-image", "Text to image"],
-              ["image-to-image", "Image to image"],
+              ["text-to-image", isVideoModel ? "Text to video" : "Text to image"],
+              ["image-to-image", isVideoModel ? "Image to video" : "Image to image"],
               ["multi-reference", "Multi-image"],
             ].map(([value, label]) => {
               const disabledTab = value === "multi-reference" && !currentModelConfig.supportsMultiRef;
@@ -633,7 +705,7 @@ function App() {
                   onClick={() => switchMode(value)}
                   aria-pressed={mode === value}
                 >
-                  <ModeIcon mode={value} />
+                  <ModeIcon mode={value} isVideo={isVideoModel} />
                   {label}
                 </button>
               );
@@ -669,7 +741,10 @@ function App() {
               ) : (
                 <button className="upload-prompt" type="button" onClick={() => fileInput.current?.click()}>
                   <span className="upload-symbol">↑</span>
-                  <span><strong>Choose an image</strong><small>or drag and drop · PNG, JPG, WebP</small></span>
+                  <span>
+                    <strong>{isVideoModel ? "Choose starting frame" : "Choose an image"}</strong>
+                    <small>or drag and drop · PNG, JPG, WebP</small>
+                  </span>
                 </button>
               )}
             </div>
@@ -760,11 +835,15 @@ function App() {
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
             placeholder={
-              mode === "text-to-image"
-                ? "Describe the image you want to create…"
-                : mode === "multi-reference"
-                  ? "Refer to Image 1, Image 2, Image 3… e.g. 'Studio photo of the model from Image 1 wearing the top from Image 2 and skirt from Image 3, keeping exact face and pose from Image 1'"
-                  : "Describe how you want to change the image…"
+              isVideoModel
+                ? mode === "image-to-image"
+                  ? "Describe motion & camera action (not what's already in the image)… e.g. 'The subject slowly turns toward the camera as a gentle breeze moves her hair, smooth slow push-in'"
+                  : "Describe the scene, subject motion, and camera movement…"
+                : mode === "text-to-image"
+                  ? "Describe the image you want to create…"
+                  : mode === "multi-reference"
+                    ? "Refer to Image 1, Image 2, Image 3… e.g. 'Studio photo of the model from Image 1 wearing the top from Image 2 and skirt from Image 3, keeping exact face and pose from Image 1'"
+                    : "Describe how you want to change the image…"
             }
             rows={5}
             maxLength={4000}
@@ -773,9 +852,7 @@ function App() {
           <details className="settings">
             <summary>
               <span>Generation settings</span>
-              <span className="settings-summary">
-                LoRA {settings.loraWeight} · {settings.steps} steps
-              </span>
+              <span className="settings-summary">{settingsSummaryText}</span>
             </summary>
             <div className="settings-grid">
               <label className="full-span">
@@ -785,38 +862,70 @@ function App() {
                   value={negativePrompt}
                   onChange={(event) => setNegativePrompt(event.target.value)}
                   placeholder={
-                    selectedModel === "flux-1-uncensored"
-                      ? "Optional · leave blank for fastest single-pass FLUX generation"
-                      : "Optional · e.g. blurred lace, changed face, altered pose, low quality"
+                    isVideoModel
+                      ? "Defaults to: blurry, distorted limbs, morphing face, static frame, artifacts"
+                      : selectedModel === "flux-1-uncensored"
+                        ? "Optional · leave blank for fastest single-pass FLUX generation"
+                        : "Optional · e.g. blurred lace, changed face, altered pose, low quality"
                   }
                   maxLength={1000}
                 />
               </label>
 
-              {mode === "multi-reference" && (
-                <label className="full-span checkbox-row">
-                  <input
-                    type="checkbox"
-                    name="lockAspect"
-                    checked={settings.lockAspect}
-                    onChange={updateSetting}
-                  />
-                  <span>Lock output aspect ratio to Image 1 (×32)</span>
-                </label>
-              )}
-
-              {(mode === "text-to-image" || (mode === "multi-reference" && !settings.lockAspect)) && (
+              {isVideoModel ? (
                 <>
-                  <label>Width
-                    <select name="width" value={settings.width} onChange={updateSetting}>
-                      {[768, 1024, 1280].map((value) => <option key={value}>{value}</option>)}
+                  {mode === "text-to-image" ? (
+                    <label>Video size
+                      <select name="videoSize" value={settings.videoSize} onChange={updateSetting}>
+                        {VIDEO_SIZES.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <label>Resolution tier
+                      <select name="videoTier" value={settings.videoTier} onChange={updateSetting}>
+                        <option value="480p">480p · Fast (best for 5–10s)</option>
+                        <option value="720p">720p HD · Sharp (L4/A100)</option>
+                      </select>
+                    </label>
+                  )}
+                  <label>Clip length (24 fps)
+                    <select name="numFrames" value={settings.numFrames} onChange={updateSetting}>
+                      {VIDEO_FRAME_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
                     </select>
                   </label>
-                  <label>Height
-                    <select name="height" value={settings.height} onChange={updateSetting}>
-                      {[768, 1024, 1280].map((value) => <option key={value}>{value}</option>)}
-                    </select>
-                  </label>
+                </>
+              ) : (
+                <>
+                  {mode === "multi-reference" && (
+                    <label className="full-span checkbox-row">
+                      <input
+                        type="checkbox"
+                        name="lockAspect"
+                        checked={settings.lockAspect}
+                        onChange={updateSetting}
+                      />
+                      <span>Lock output aspect ratio to Image 1 (×32)</span>
+                    </label>
+                  )}
+
+                  {(mode === "text-to-image" || (mode === "multi-reference" && !settings.lockAspect)) && (
+                    <>
+                      <label>Width
+                        <select name="width" value={settings.width} onChange={updateSetting}>
+                          {[768, 1024, 1280].map((value) => <option key={value}>{value}</option>)}
+                        </select>
+                      </label>
+                      <label>Height
+                        <select name="height" value={settings.height} onChange={updateSetting}>
+                          {[768, 1024, 1280].map((value) => <option key={value}>{value}</option>)}
+                        </select>
+                      </label>
+                    </>
+                  )}
                 </>
               )}
 
@@ -826,23 +935,23 @@ function App() {
               <label>Guidance
                 <input name="guidance" type="number" min="1" max="10" step="0.5" value={settings.guidance} onChange={updateSetting} />
               </label>
-              <label>LoRA strength
-                <input name="loraWeight" type="number" min="0" max="1.5" step="0.05" value={settings.loraWeight} onChange={updateSetting} />
-              </label>
-              {selectedModel === "flux-1-uncensored" && mode === "image-to-image" ? (
-                <>
-                  <label>Denoise strength
-                    <input name="strength" type="number" min="0.1" max="1" step="0.05" value={settings.strength} onChange={updateSetting} />
-                  </label>
-                  <label className="full-span">Seed
-                    <input name="seed" type="number" min="0" max="4294967295" value={settings.seed} onChange={updateSetting} />
-                  </label>
-                </>
-              ) : (
-                <label>Seed
-                  <input name="seed" type="number" min="0" max="4294967295" value={settings.seed} onChange={updateSetting} />
+
+              {currentModelConfig.hasLora && (
+                <label>LoRA strength
+                  <input name="loraWeight" type="number" min="0" max="1.5" step="0.05" value={settings.loraWeight} onChange={updateSetting} />
                 </label>
               )}
+
+              {selectedModel === "flux-1-uncensored" && mode === "image-to-image" && (
+                <label>Denoise strength
+                  <input name="strength" type="number" min="0.1" max="1" step="0.05" value={settings.strength} onChange={updateSetting} />
+                </label>
+              )}
+
+              <label className={(!currentModelConfig.hasLora || (selectedModel === "flux-1-uncensored" && mode === "image-to-image")) ? "full-span" : ""}>
+                Seed
+                <input name="seed" type="number" min="0" max="4294967295" value={settings.seed} onChange={updateSetting} />
+              </label>
             </div>
           </details>
 
@@ -867,15 +976,17 @@ function App() {
                   style={{ width: `${progress.step === 0 ? 100 : Math.max(4, progress.percent)}%` }}
                 />
                 <span className="generate-progress-label">
-                  {progress.stage === "decoding" || progress.percent >= 100
-                    ? "Finalizing · 100%"
-                    : progress.step > 0
-                      ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
-                      : "Preparing prompt · 0%"}
+                  {progress.stage === "encoding_video"
+                    ? "Encoding MP4 · 100%"
+                    : progress.stage === "decoding" || progress.percent >= 100
+                      ? "Finalizing · 100%"
+                      : progress.step > 0
+                        ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
+                        : "Preparing prompt · 0%"}
                 </span>
               </>
             ) : (
-              <>Generate image <span className="button-arrow">↗</span></>
+              <>{isVideoModel ? "Generate video" : "Generate image"} <span className="button-arrow">↗</span></>
             )}
           </button>
         </form>
@@ -884,10 +995,31 @@ function App() {
           {resultUrl ? (
             <>
               <div className="result-heading">
-                <div><span className="kicker">YOUR CREATION</span><h2>Ready to view</h2></div>
-                <a className="download-button" href={resultUrl} download="im2im-result.png" aria-label="Download generated image">↓</a>
+                <div>
+                  <span className="kicker">YOUR CREATION</span>
+                  <h2>{resultMediaType === "video" ? "Ready to play" : "Ready to view"}</h2>
+                </div>
+                <a
+                  className="download-button"
+                  href={resultUrl}
+                  download={resultMediaType === "video" ? "im2im-video.mp4" : "im2im-result.png"}
+                  aria-label={`Download generated ${resultMediaType}`}
+                >
+                  ↓
+                </a>
               </div>
-              <img className="result-image" src={resultUrl} alt="Generated result" />
+              {resultMediaType === "video" ? (
+                <video
+                  className="result-video"
+                  src={resultUrl}
+                  controls
+                  autoPlay
+                  loop
+                  playsInline
+                />
+              ) : (
+                <img className="result-image" src={resultUrl} alt="Generated result" />
+              )}
             </>
           ) : (
             <div className="empty-result">
@@ -897,7 +1029,7 @@ function App() {
                 <span className="empty-mountain mountain-front" />
               </div>
               <h2>Your canvas is waiting</h2>
-              <p>Your generated image will appear here.</p>
+              <p>Your generated {isVideoModel ? "video" : "image"} will appear here.</p>
             </div>
           )}
         </section>
@@ -905,7 +1037,7 @@ function App() {
 
       <footer>
         <span>Im2Im Studio</span>
-        <span>Colab GPU backend · Dynamic Model Offload</span>
+        <span>Qwen 2.1 · FLUX.1 · Wan 2.2 Video</span>
       </footer>
     </main>
   );

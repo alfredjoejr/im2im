@@ -274,12 +274,14 @@ function App() {
     setGenerationError("");
     if (!nextFile) {
       setFile(null);
+      setPreviewUrl("");
       if (fileInput.current) fileInput.current.value = "";
       return;
     }
     const error = validateImageFile(nextFile);
     if (error) {
       setFile(null);
+      setPreviewUrl("");
       if (fileInput.current) fileInput.current.value = "";
       setGenerationError(error);
       return;
@@ -640,7 +642,7 @@ function App() {
 
           {mode === "image-to-image" && (
             <div
-              className={`upload-box ${previewUrl ? "has-image" : ""}`}
+              className={`upload-box ${file && previewUrl ? "has-image" : ""}`}
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 event.preventDefault();
@@ -654,7 +656,7 @@ function App() {
                 accept="image/png,image/jpeg,image/webp"
                 onChange={(event) => changeFile(event.target.files[0])}
               />
-              {previewUrl ? (
+              {file && previewUrl ? (
                 <>
                   <img className="input-preview" src={previewUrl} alt="Input preview" />
                   <div className="file-info">

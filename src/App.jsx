@@ -152,6 +152,7 @@ function App() {
   const [theme, setTheme] = useState(
     () => localStorage.getItem("im2im-theme") || "light",
   );
+  const isPollingTask = useRef(false);
   const fileInput = useRef(null);
   const multiFileInput = useRef(null);
   const refItemsLatest = useRef(refItems);
@@ -454,7 +455,7 @@ function App() {
   }
 
   useEffect(() => {
-    if (!generating || !endpoint) return undefined;
+    if (!generating || !endpoint || isPollingTask.current) return undefined;
     let active = true;
     const poll = async () => {
       try {
@@ -555,14 +556,84 @@ function App() {
         body: formData,
       });
       if (!response.ok) throw new Error(await responseError(response));
+
       const contentType = response.headers.get("content-type") || "";
-      const isVideoResp = contentType.startsWith("video/");
-      const isImageResp = contentType.startsWith("image/");
-      if (!isVideoResp && !isImageResp) {
-        throw new Error("Colab returned an unexpected response.");
+      let resultBlob;
+      let isVideoResp = false;
+
+      if (contentType.startsWith("video/") || contentType.startsWith("image/")) {
+        // Fallback for older synchronous Colab backend
+        isVideoResp = contentType.startsWith("video/");
+        resultBlob = await response.blob();
+      } else {
+        // Asynchronous job architecture
+        isPollingTask.current = true;
+        const resJson = await response.json();
+        const taskId = resJson.task_id;
+        if (!taskId) {
+          throw new Error("No task ID returned by Colab server.");
+        }
+
+        let finished = false;
+        let consecutiveFailures = 0;
+
+        while (!finished) {
+          await new Promise((r) => setTimeout(r, 1500));
+          try {
+            const pollRes = await fetch(`${endpoint}/tasks/${taskId}`, {
+              headers: {
+                Authorization: `Bearer ${apiToken.trim()}`,
+                "ngrok-skip-browser-warning": "true",
+              },
+            });
+            if (!pollRes.ok) {
+              consecutiveFailures += 1;
+              if (consecutiveFailures > 25) {
+                throw new Error(await responseError(pollRes));
+              }
+              continue;
+            }
+            consecutiveFailures = 0;
+            const taskData = await pollRes.json();
+            setProgress({
+              percent: Number(taskData.percent) || 0,
+              step: Number(taskData.step) || 0,
+              total: Number(taskData.total) || settings.steps,
+              stage: taskData.stage || "generating",
+            });
+
+            if (taskData.status === "completed") {
+              finished = true;
+            } else if (taskData.status === "failed") {
+              throw new Error(taskData.error || "Generation failed on Colab.");
+            }
+          } catch (pollErr) {
+            consecutiveFailures += 1;
+            if (consecutiveFailures > 25) {
+              throw new Error(
+                pollErr instanceof TypeError
+                  ? "Lost connection to Colab while polling task status."
+                  : pollErr.message,
+              );
+            }
+          }
+        }
+
+        setProgress({ percent: 100, step: settings.steps, total: settings.steps, stage: "downloading" });
+        const resultRes = await fetch(`${endpoint}/tasks/${taskId}/result`, {
+          headers: {
+            Authorization: `Bearer ${apiToken.trim()}`,
+            "ngrok-skip-browser-warning": "true",
+          },
+        });
+        if (!resultRes.ok) throw new Error(await responseError(resultRes));
+        const resContentType = resultRes.headers.get("content-type") || "";
+        isVideoResp = resContentType.startsWith("video/");
+        resultBlob = await resultRes.blob();
       }
+
       setActiveBackendModel(selectedModel);
-      const nextResult = URL.createObjectURL(await response.blob());
+      const nextResult = URL.createObjectURL(resultBlob);
       setResultMediaType(isVideoResp ? "video" : "image");
       setResultUrl((previous) => {
         if (previous) URL.revokeObjectURL(previous);
@@ -575,6 +646,7 @@ function App() {
           : error.message,
       );
     } finally {
+      isPollingTask.current = false;
       setGenerating(false);
       setProgress({ percent: 0, step: 0, total: 0, stage: "idle" });
     }
@@ -978,11 +1050,15 @@ function App() {
                 <span className="generate-progress-label">
                   {progress.stage === "encoding_video"
                     ? "Encoding MP4 · 100%"
-                    : progress.stage === "decoding" || progress.percent >= 100
-                      ? "Finalizing · 100%"
-                      : progress.step > 0
-                        ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
-                        : "Preparing prompt · 0%"}
+                    : progress.stage === "downloading"
+                      ? "Receiving file…"
+                      : progress.stage === "decoding" || progress.percent >= 100
+                        ? "Finalizing · 100%"
+                        : progress.step > 0
+                          ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
+                          : progress.stage === "queued"
+                            ? "Waiting in queue…"
+                            : "Preparing prompt · 0%"}
                 </span>
               </>
             ) : (

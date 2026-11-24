@@ -31,11 +31,14 @@ function ModeIcon({ mode }) {
   );
 }
 
+const DEFAULT_ENDPOINT = (import.meta.env.VITE_API_URL || "").trim();
+const DEFAULT_API_KEY = (import.meta.env.VITE_API_KEY || "").trim();
+
 function App() {
   const [mode, setMode] = useState("text-to-image");
   const [settings, setSettings] = useState(INITIAL_SETTINGS);
-  const [endpoint, setEndpoint] = useState("");
-  const [apiToken, setApiToken] = useState("");
+  const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
+  const [apiToken, setApiToken] = useState(DEFAULT_API_KEY);
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState("");
@@ -100,16 +103,15 @@ function App() {
     setFile(nextFile);
   }
 
-  async function connect(event) {
-    event.preventDefault();
+  async function connectToServer(rawEndpoint, rawToken) {
     setConnecting(true);
     setConnectError("");
     setConnected(false);
-    const baseUrl = endpoint.trim().replace(/\/+$/, "");
+    const baseUrl = rawEndpoint.trim().replace(/\/+$/, "");
     try {
       const response = await fetch(`${baseUrl}/health`, {
         headers: {
-          Authorization: `Bearer ${apiToken.trim()}`,
+          Authorization: `Bearer ${rawToken.trim()}`,
           "ngrok-skip-browser-warning": "true",
         },
       });
@@ -127,6 +129,17 @@ function App() {
     } finally {
       setConnecting(false);
     }
+  }
+
+  useEffect(() => {
+    if (DEFAULT_ENDPOINT && DEFAULT_API_KEY) {
+      connectToServer(DEFAULT_ENDPOINT, DEFAULT_API_KEY);
+    }
+  }, []);
+
+  async function connect(event) {
+    event.preventDefault();
+    await connectToServer(endpoint, apiToken);
   }
 
   async function generate(event) {

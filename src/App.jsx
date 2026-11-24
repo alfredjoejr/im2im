@@ -48,6 +48,7 @@ function App() {
   const [resultUrl, setResultUrl] = useState("");
   const [generating, setGenerating] = useState(false);
   const [generationError, setGenerationError] = useState("");
+  const [progress, setProgress] = useState({ percent: 0, step: 0, total: 0, stage: "idle" });
   const [theme, setTheme] = useState(
     () => localStorage.getItem("im2im-theme") || "light",
   );
@@ -142,6 +143,39 @@ function App() {
     await connectToServer(endpoint, apiToken);
   }
 
+  useEffect(() => {
+    if (!generating || !endpoint) return undefined;
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await fetch(`${endpoint}/progress`, {
+          headers: {
+            Authorization: `Bearer ${apiToken.trim()}`,
+            "ngrok-skip-browser-warning": "true",
+          },
+        });
+        if (!res.ok || !active) return;
+        const data = await res.json();
+        if (active && data.active) {
+          setProgress({
+            percent: Number(data.percent) || 0,
+            step: Number(data.step) || 0,
+            total: Number(data.total) || settings.steps,
+            stage: data.stage || "denoising",
+          });
+        }
+      } catch {
+        // Ignore transient polling errors while generating.
+      }
+    };
+    poll();
+    const timer = setInterval(poll, 750);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [generating, endpoint, apiToken, settings.steps]);
+
   async function generate(event) {
     event.preventDefault();
     setGenerationError("");
@@ -171,6 +205,7 @@ function App() {
       formData.set("image", file);
     }
 
+    setProgress({ percent: 0, step: 0, total: settings.steps, stage: "encoding" });
     setGenerating(true);
     try {
       const response = await fetch(`${endpoint}/generate`, {
@@ -198,6 +233,7 @@ function App() {
       );
     } finally {
       setGenerating(false);
+      setProgress({ percent: 0, step: 0, total: 0, stage: "idle" });
     }
   }
 
@@ -386,10 +422,30 @@ function App() {
           </details>
 
           {generationError && <p className="inline-error">{generationError}</p>}
-          <button className="button button-generate" type="submit" disabled={generating || !connected}>
-            {generating ? <><span className="spinner" /> Creating your image…</> : <>Generate image <span>↗</span></>}
+          <button
+            className={`button button-generate ${generating ? "is-generating" : ""}`}
+            type="submit"
+            disabled={generating || !connected}
+            aria-busy={generating}
+          >
+            {generating ? (
+              <>
+                <span
+                  className={`generate-progress-fill ${progress.step === 0 ? "is-indeterminate" : ""}`}
+                  style={{ width: `${progress.step === 0 ? 100 : Math.max(4, progress.percent)}%` }}
+                />
+                <span className="generate-progress-label">
+                  {progress.stage === "decoding" || progress.percent >= 100
+                    ? "Finalizing · 100%"
+                    : progress.step > 0
+                      ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
+                      : "Preparing prompt · 0%"}
+                </span>
+              </>
+            ) : (
+              <>Generate image <span className="button-arrow">↗</span></>
+            )}
           </button>
-          {generating && <p className="generation-note">Colab is working on your image. This may take a few minutes.</p>}
         </form>
 
         <section className={`result-panel ${resultUrl ? "has-result" : ""}`} aria-live="polite">

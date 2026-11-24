@@ -137,12 +137,15 @@ textarea:focus, .connect-form input:focus, .settings-grid input:focus, .settings
 .settings-grid label { color: var(--muted); font-size: 10px; }
 .settings-grid input, .settings-grid select { display: block; margin-top: 5px; padding: 8px; font-size: 11px; }
 .seed-setting { grid-column: span 2; }
-.button-generate { width: 100%; min-height: 43px; gap: 8px; margin-top: 16px; background: var(--accent); color: #fff; font-size: 12px; }
+.button-generate { position: relative; overflow: hidden; width: 100%; min-height: 43px; gap: 8px; margin-top: 16px; background: var(--accent); color: #fff; font-size: 12px; }
 .button-generate:hover:not(:disabled) { background: var(--accent-dark); transform: translateY(-1px); }
-.button-generate > span:last-child { font-size: 16px; }
-.spinner { width: 14px; height: 14px; border: 2px solid rgb(255 255 255 / 45%); border-top-color: white; border-radius: 50%; animation: spin .7s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.generation-note { margin: 9px 0 0; color: var(--muted); text-align: center; font-size: 10px; }
+.button-generate .button-arrow { font-size: 16px; }
+.button-generate.is-generating { opacity: 1; background: color-mix(in srgb, var(--accent) 22%, var(--surface-alt)); color: var(--ink); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.generate-progress-fill { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 80%, #c4b5fd)); transition: width .35s ease; }
+.generate-progress-fill::after { content: ""; position: absolute; inset: 0; background: linear-gradient(110deg, transparent 25%, rgb(255 255 255 / 22%) 50%, transparent 75%); background-size: 200% 100%; animation: progress-shimmer 1.4s linear infinite; }
+.generate-progress-fill.is-indeterminate { opacity: .35; }
+.generate-progress-label { position: relative; z-index: 1; font-size: 12px; font-weight: 650; color: #fff; text-shadow: 0 1px 2px rgb(0 0 0 / 35%); }
+@keyframes progress-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
 .result-panel { display: grid; min-height: 510px; place-items: center; padding: 20px; overflow: hidden; }
 .empty-result { width: 100%; display: flex; flex-direction: column; align-items: center; padding: 24px; text-align: center; }

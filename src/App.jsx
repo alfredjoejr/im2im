@@ -63,6 +63,7 @@ function App() {
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
   const [apiToken, setApiToken] = useState(DEFAULT_API_KEY);
   const [connected, setConnected] = useState(false);
+  const [gpuName, setGpuName] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -229,6 +230,7 @@ function App() {
       const health = await response.json();
       if (!health.ready) throw new Error("The Colab model is not ready.");
       setEndpoint(baseUrl);
+      setGpuName(health.gpu || "");
       setConnected(true);
     } catch (error) {
       setConnectError(
@@ -372,7 +374,7 @@ function App() {
         <div className="topbar-right">
           <span className={`connection-state ${connected ? "is-connected" : ""}`}>
             <span className="state-dot" />
-            {connected ? "Colab ready" : "Colab offline"}
+            {connected ? `Colab ready${gpuName ? ` · ${gpuName}` : ""}` : "Colab offline"}
           </span>
           <button
             className="theme-toggle"

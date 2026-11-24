@@ -1,10 +1,28 @@
 import React, { useEffect, useRef, useState } from "react";
 
-const MODE_PRESETS = {
-  "text-to-image": { steps: 25, loraWeight: 1.0 },
-  "image-to-image": { steps: 25, loraWeight: 0.8 },
-  "multi-reference": { steps: 40, loraWeight: 0.4 },
-};
+const MODELS = [
+  {
+    id: "qwen-2.1",
+    label: "Qwen Image 2.1 · Omni",
+    kicker: "QWEN IMAGE 2.1 · OMNI UNCENSORED",
+    supportsMultiRef: true,
+    presets: {
+      "text-to-image": { steps: 25, guidance: 4, loraWeight: 1.0, strength: 0.75 },
+      "image-to-image": { steps: 25, guidance: 4, loraWeight: 0.8, strength: 0.75 },
+      "multi-reference": { steps: 40, guidance: 4, loraWeight: 0.4, strength: 0.75 },
+    },
+  },
+  {
+    id: "flux-1-uncensored",
+    label: "FLUX.1 Dev · Uncensored",
+    kicker: "FLUX.1 DEV (12B) · ABLITERATED + LORA",
+    supportsMultiRef: false,
+    presets: {
+      "text-to-image": { steps: 28, guidance: 3.5, loraWeight: 0.85, strength: 0.75 },
+      "image-to-image": { steps: 28, guidance: 3.5, loraWeight: 0.85, strength: 0.75 },
+    },
+  },
+];
 
 const MAX_REF_IMAGES = 6;
 
@@ -14,6 +32,7 @@ const INITIAL_SETTINGS = {
   steps: 25,
   guidance: 4,
   loraWeight: 1.0,
+  strength: 0.75,
   seed: 42,
   lockAspect: true,
 };
@@ -57,6 +76,10 @@ const DEFAULT_ENDPOINT = (import.meta.env.VITE_API_URL || "").trim();
 const DEFAULT_API_KEY = (import.meta.env.VITE_API_KEY || "").trim();
 
 function App() {
+  const [selectedModel, setSelectedModel] = useState("qwen-2.1");
+  const [activeBackendModel, setActiveBackendModel] = useState("");
+  const [switchingTo, setSwitchingTo] = useState("");
+  const [switchStage, setSwitchStage] = useState("");
   const [mode, setMode] = useState("text-to-image");
   const [settings, setSettings] = useState(INITIAL_SETTINGS);
   const [negativePrompt, setNegativePrompt] = useState("");
@@ -81,6 +104,9 @@ function App() {
   const multiFileInput = useRef(null);
   const refItemsLatest = useRef(refItems);
   refItemsLatest.current = refItems;
+
+  const currentModelConfig = MODELS.find((m) => m.id === selectedModel) || MODELS[0];
+  const isSwitchingModel = Boolean(switchingTo);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -111,18 +137,119 @@ function App() {
     [resultUrl],
   );
 
-  function switchMode(nextMode) {
-    setMode(nextMode);
-    setGenerationError("");
-    const preset = MODE_PRESETS[nextMode];
+  function applyPresets(modelId, nextMode) {
+    const modelObj = MODELS.find((m) => m.id === modelId) || MODELS[0];
+    const preset = modelObj.presets[nextMode] || modelObj.presets["text-to-image"];
     if (preset) {
       setSettings((current) => ({
         ...current,
         steps: preset.steps,
+        guidance: preset.guidance,
         loraWeight: preset.loraWeight,
+        strength: preset.strength,
       }));
     }
   }
+
+  function switchMode(nextMode) {
+    setMode(nextMode);
+    setGenerationError("");
+    applyPresets(selectedModel, nextMode);
+  }
+
+  async function requestBackendModelSwitch(nextModelId, baseUrl = endpoint, rawToken = apiToken) {
+    if (!baseUrl || !rawToken) return;
+    setGenerationError("");
+    setSwitchingTo(nextModelId);
+    setSwitchStage("Unloading previous model & loading weights…");
+    try {
+      const formData = new FormData();
+      formData.set("model", nextModelId);
+      const res = await fetch(`${baseUrl}/models/select`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${rawToken.trim()}`,
+          "ngrok-skip-browser-warning": "true",
+        },
+        body: formData,
+      });
+      if (!res.ok) {
+        throw new Error(await responseError(res));
+      }
+      const data = await res.json();
+      if (data.active_model === nextModelId && !data.switching_to) {
+        setActiveBackendModel(nextModelId);
+        setSwitchingTo("");
+        setSwitchStage("");
+      } else {
+        setSwitchingTo(data.switching_to || nextModelId);
+        setSwitchStage(data.switch_stage || "Loading model on Colab GPU…");
+      }
+    } catch (error) {
+      setSwitchingTo("");
+      setSwitchStage("");
+      setGenerationError(error.message || "Failed to switch model.");
+    }
+  }
+
+  function handleModelChange(event) {
+    const nextModelId = event.target.value;
+    const nextModelObj = MODELS.find((m) => m.id === nextModelId) || MODELS[0];
+    const resolvedMode = !nextModelObj.supportsMultiRef && mode === "multi-reference"
+      ? "text-to-image"
+      : mode;
+
+    setSelectedModel(nextModelId);
+    if (resolvedMode !== mode) {
+      setMode(resolvedMode);
+    }
+    applyPresets(nextModelId, resolvedMode);
+
+    if (connected && activeBackendModel !== nextModelId) {
+      requestBackendModelSwitch(nextModelId);
+    }
+  }
+
+  // Poll /health while a background model switch is in progress on Colab
+  useEffect(() => {
+    if (!switchingTo || !connected || !endpoint) return undefined;
+    let alive = true;
+    const pollSwitch = async () => {
+      try {
+        const res = await fetch(`${endpoint}/health`, {
+          headers: {
+            Authorization: `Bearer ${apiToken.trim()}`,
+            "ngrok-skip-browser-warning": "true",
+          },
+        });
+        if (!res.ok || !alive) return;
+        const health = await res.json();
+        if (!alive) return;
+        if (health.gpu) setGpuName(health.gpu);
+        if (health.switch_error) {
+          setSwitchingTo("");
+          setSwitchStage("");
+          setGenerationError(`Model switch failed: ${health.switch_error}`);
+          return;
+        }
+        if (health.switching_to) {
+          setSwitchingTo(health.switching_to);
+          setSwitchStage(health.switch_stage || "Loading model weights…");
+        } else if (health.active_model) {
+          setActiveBackendModel(health.active_model);
+          setSwitchingTo("");
+          setSwitchStage("");
+        }
+      } catch {
+        // Ignore transient network hiccups during heavy weight loading.
+      }
+    };
+    const timer = setInterval(pollSwitch, 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [switchingTo, connected, endpoint, apiToken]);
 
   function updateSetting(event) {
     const { name, value, type, checked } = event.target;
@@ -228,9 +355,25 @@ function App() {
       });
       if (!response.ok) throw new Error(await responseError(response));
       const health = await response.json();
-      if (!health.ready) throw new Error("The Colab model is not ready.");
+      if (!health.ready && !health.switching_to) {
+        throw new Error("The Colab model is not ready.");
+      }
       setEndpoint(baseUrl);
       setGpuName(health.gpu || "");
+      if (health.active_model && MODELS.some((m) => m.id === health.active_model)) {
+        setActiveBackendModel(health.active_model);
+        setSelectedModel(health.active_model);
+        const syncedObj = MODELS.find((m) => m.id === health.active_model);
+        const syncedMode = syncedObj && !syncedObj.supportsMultiRef && mode === "multi-reference"
+          ? "text-to-image"
+          : mode;
+        if (syncedMode !== mode) setMode(syncedMode);
+        applyPresets(health.active_model, syncedMode);
+      }
+      if (health.switching_to) {
+        setSwitchingTo(health.switching_to);
+        setSwitchStage(health.switch_stage || "Loading model weights…");
+      }
       setConnected(true);
     } catch (error) {
       setConnectError(
@@ -308,12 +451,14 @@ function App() {
     }
 
     const formData = new FormData();
+    formData.set("model", selectedModel);
     formData.set("mode", mode);
     formData.set("prompt", prompt.trim());
     formData.set("negative_prompt", negativePrompt.trim());
     formData.set("steps", String(settings.steps));
     formData.set("guidance", String(settings.guidance));
     formData.set("lora_weight", String(settings.loraWeight));
+    formData.set("strength", String(settings.strength));
     formData.set("seed", String(settings.seed));
 
     if (mode === "text-to-image") {
@@ -347,6 +492,7 @@ function App() {
       if (!response.headers.get("content-type")?.startsWith("image/")) {
         throw new Error("Colab returned an unexpected response.");
       }
+      setActiveBackendModel(selectedModel);
       const nextResult = URL.createObjectURL(await response.blob());
       setResultUrl((previous) => {
         if (previous) URL.revokeObjectURL(previous);
@@ -363,6 +509,8 @@ function App() {
       setProgress({ percent: 0, step: 0, total: 0, stage: "idle" });
     }
   }
+
+  const busy = generating || isSwitchingModel;
 
   return (
     <main className="app-shell">
@@ -389,9 +537,9 @@ function App() {
 
       <section className="intro">
         <div className="intro-copy">
-          <span className="kicker"><span className="sparkle">✳</span> QWEN IMAGE 2.1</span>
+          <span className="kicker"><span className="sparkle">✳</span> {currentModelConfig.kicker}</span>
           <h1>Bring your ideas<br />into <span>focus.</span></h1>
-          <p>Generate a new image, edit one, or fuse multiple references seamlessly.</p>
+          <p>Switch seamlessly between Qwen Image 2.1 and FLUX.1 Dev Uncensored.</p>
         </div>
         <div className="intro-art" aria-hidden="true">
           <span className="art-orbit orbit-one" />
@@ -449,6 +597,21 @@ function App() {
               <span className="kicker">CREATE</span>
               <h2>Make an image</h2>
             </div>
+            <div className="model-selector-wrap">
+              <label className="sr-only" htmlFor="model-select">Active AI model</label>
+              <select
+                id="model-select"
+                className="model-select"
+                value={selectedModel}
+                onChange={handleModelChange}
+                disabled={busy}
+                title="Choose generation model (Colab automatically unloads the previous model to free VRAM)"
+              >
+                {MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="mode-tabs" role="group" aria-label="Image mode">
@@ -456,18 +619,23 @@ function App() {
               ["text-to-image", "Text to image"],
               ["image-to-image", "Image to image"],
               ["multi-reference", "Multi-image"],
-            ].map(([value, label]) => (
-              <button
-                className={`mode-tab ${mode === value ? "active" : ""}`}
-                key={value}
-                type="button"
-                onClick={() => switchMode(value)}
-                aria-pressed={mode === value}
-              >
-                <ModeIcon mode={value} />
-                {label}
-              </button>
-            ))}
+            ].map(([value, label]) => {
+              const disabledTab = value === "multi-reference" && !currentModelConfig.supportsMultiRef;
+              return (
+                <button
+                  className={`mode-tab ${mode === value ? "active" : ""}`}
+                  key={value}
+                  type="button"
+                  disabled={disabledTab}
+                  title={disabledTab ? "Multi-image reference requires Qwen Image 2.1" : undefined}
+                  onClick={() => switchMode(value)}
+                  aria-pressed={mode === value}
+                >
+                  <ModeIcon mode={value} />
+                  {label}
+                </button>
+              );
+            })}
           </div>
 
           {mode === "image-to-image" && (
@@ -614,7 +782,11 @@ function App() {
                   type="text"
                   value={negativePrompt}
                   onChange={(event) => setNegativePrompt(event.target.value)}
-                  placeholder="Optional · e.g. blurred lace, changed face, altered pose, low quality"
+                  placeholder={
+                    selectedModel === "flux-1-uncensored"
+                      ? "Optional · leave blank for fastest single-pass FLUX generation"
+                      : "Optional · e.g. blurred lace, changed face, altered pose, low quality"
+                  }
                   maxLength={1000}
                 />
               </label>
@@ -655,20 +827,38 @@ function App() {
               <label>LoRA strength
                 <input name="loraWeight" type="number" min="0" max="1.5" step="0.05" value={settings.loraWeight} onChange={updateSetting} />
               </label>
-              <label>Seed
-                <input name="seed" type="number" min="0" max="4294967295" value={settings.seed} onChange={updateSetting} />
-              </label>
+              {selectedModel === "flux-1-uncensored" && mode === "image-to-image" ? (
+                <>
+                  <label>Denoise strength
+                    <input name="strength" type="number" min="0.1" max="1" step="0.05" value={settings.strength} onChange={updateSetting} />
+                  </label>
+                  <label className="full-span">Seed
+                    <input name="seed" type="number" min="0" max="4294967295" value={settings.seed} onChange={updateSetting} />
+                  </label>
+                </>
+              ) : (
+                <label>Seed
+                  <input name="seed" type="number" min="0" max="4294967295" value={settings.seed} onChange={updateSetting} />
+                </label>
+              )}
             </div>
           </details>
 
           {generationError && <p className="inline-error">{generationError}</p>}
           <button
-            className={`button button-generate ${generating ? "is-generating" : ""}`}
+            className={`button button-generate ${busy ? "is-generating" : ""}`}
             type="submit"
-            disabled={generating || !connected}
-            aria-busy={generating}
+            disabled={busy || !connected}
+            aria-busy={busy}
           >
-            {generating ? (
+            {isSwitchingModel ? (
+              <>
+                <span className="generate-progress-fill is-indeterminate" style={{ width: "100%" }} />
+                <span className="generate-progress-label">
+                  {switchStage || "Switching model on Colab GPU…"}
+                </span>
+              </>
+            ) : generating ? (
               <>
                 <span
                   className={`generate-progress-fill ${progress.step === 0 ? "is-indeterminate" : ""}`}
@@ -713,7 +903,7 @@ function App() {
 
       <footer>
         <span>Im2Im Studio</span>
-        <span>Colab GPU backend · ngrok tunnel</span>
+        <span>Colab GPU backend · Dynamic Model Offload</span>
       </footer>
     </main>
   );

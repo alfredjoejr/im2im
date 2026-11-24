@@ -108,10 +108,15 @@ h1 > span { color: var(--accent); }
 .workspace { display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); gap: 18px; margin-top: 18px; align-items: stretch; }
 .create-panel, .result-panel { min-width: 0; border: 1px solid var(--line); border-radius: 17px; background: var(--surface); box-shadow: var(--shadow); }
 .create-panel { padding: 24px; }
-.panel-heading { display: flex; justify-content: space-between; align-items: center; }
+.panel-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .panel-heading h2, .result-heading h2 { margin: 4px 0 0; font: 700 20px "Segoe UI", ui-sans-serif, system-ui, sans-serif; letter-spacing: -.045em; }
+.model-selector-wrap { flex: 0 1 auto; }
+.model-select { padding: 7px 11px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; cursor: pointer; outline: none; transition: border-color .15s, background .15s; }
+.model-select:hover:not(:disabled) { border-color: var(--accent); }
+.model-select:disabled { opacity: .6; cursor: not-allowed; }
 .mode-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding: 4px; margin: 20px 0 18px; border-radius: 11px; background: var(--surface-alt); }
 .mode-tab { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 39px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.mode-tab:disabled { opacity: .38; cursor: not-allowed; }
 .mode-tab svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.5; }
 .mode-tab.active { background: var(--surface); color: var(--accent); box-shadow: 0 2px 6px rgb(29 35 65 / 8%); }
 .upload-box { margin: -3px 0 17px; overflow: hidden; border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 11px; background: var(--surface-alt); }

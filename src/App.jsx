@@ -6,6 +6,7 @@ const MODELS = [
     label: "Qwen Image 2.1 · Omni",
     kicker: "QWEN IMAGE 2.1 · OMNI UNCENSORED",
     mediaKind: "image",
+    supportsTextToMedia: true,
     supportsMultiRef: true,
     hasLora: true,
     presets: {
@@ -19,6 +20,7 @@ const MODELS = [
     label: "FLUX.1 Dev · Uncensored",
     kicker: "FLUX.1 DEV (12B) · ABLITERATED + LORA",
     mediaKind: "image",
+    supportsTextToMedia: true,
     supportsMultiRef: false,
     hasLora: true,
     presets: {
@@ -28,32 +30,23 @@ const MODELS = [
   },
   {
     id: "wan-2.2",
-    label: "Wan 2.2 · A14B Video (MoE)",
-    kicker: "WAN 2.2 A14B MOE · DUAL-STAGE VIDEO",
+    label: "Wan 2.2 · I2V-A14B (MoE)",
+    kicker: "WAN 2.2 I2V-A14B MOE · KEYFRAME TO VIDEO",
     mediaKind: "video",
+    supportsTextToMedia: false,
     supportsMultiRef: false,
     hasLora: false,
     presets: {
-      "text-to-image": { steps: 30, guidance: 4.0, loraWeight: 1.0, strength: 0.75 },
       "image-to-image": { steps: 30, guidance: 3.5, loraWeight: 1.0, strength: 0.75 },
     },
   },
 ];
 
-const VIDEO_SIZES = [
-  { value: "832x480", label: "832 × 480 · Landscape 480p" },
-  { value: "480x832", label: "480 × 832 · Portrait 480p" },
-  { value: "640x640", label: "640 × 640 · Square 480p" },
-  { value: "1280x720", label: "1280 × 720 · Landscape 720p HD" },
-  { value: "720x1280", label: "720 × 1280 · Portrait 720p HD" },
-];
-
 const VIDEO_FRAME_OPTIONS = [
   { value: 33, label: "~2 sec (33 frames)" },
   { value: 49, label: "~3 sec (49 frames)" },
-  { value: 81, label: "~5 sec (81 frames)" },
-  { value: 121, label: "~7.5 sec (121 frames)" },
-  { value: 161, label: "~10 sec (161 frames)" },
+  { value: 65, label: "~4 sec (65 frames)" },
+  { value: 81, label: "~5 sec (81 frames · max native)" },
 ];
 
 const MAX_REF_IMAGES = 6;
@@ -61,10 +54,10 @@ const MAX_REF_IMAGES = 6;
 const INITIAL_SETTINGS = {
   width: 1024,
   height: 1024,
-  videoSize: "832x480",
   videoTier: "480p",
   numFrames: 81,
   flowShift: 0,
+  interpolate2x: true,
   steps: 25,
   guidance: 4,
   loraWeight: 1.0,
@@ -261,7 +254,7 @@ function App() {
   function handleModelChange(event) {
     const nextModelId = event.target.value;
     const nextModelObj = MODELS.find((m) => m.id === nextModelId) || MODELS[0];
-    const resolvedMode = nextModelId === "wan-2.2"
+    const resolvedMode = !nextModelObj.supportsTextToMedia
       ? "image-to-image"
       : !nextModelObj.supportsMultiRef && mode === "multi-reference"
         ? "text-to-image"
@@ -322,7 +315,7 @@ function App() {
 
   function updateSetting(event) {
     const { name, value, type, checked } = event.target;
-    const stringFields = new Set(["videoSize", "videoTier"]);
+    const stringFields = new Set(["videoTier"]);
     setSettings((current) => ({
       ...current,
       [name]: type === "checkbox" ? checked : stringFields.has(name) ? value : Number(value),
@@ -437,9 +430,11 @@ function App() {
         setActiveBackendModel(health.active_model);
         setSelectedModel(health.active_model);
         const syncedObj = MODELS.find((m) => m.id === health.active_model);
-        const syncedMode = syncedObj && !syncedObj.supportsMultiRef && mode === "multi-reference"
-          ? "text-to-image"
-          : mode;
+        const syncedMode = syncedObj && !syncedObj.supportsTextToMedia
+          ? "image-to-image"
+          : syncedObj && !syncedObj.supportsMultiRef && mode === "multi-reference"
+            ? "text-to-image"
+            : mode;
         if (syncedMode !== mode) setMode(syncedMode);
         applyPresets(health.active_model, syncedMode);
       }
@@ -579,6 +574,55 @@ function App() {
     }
   }
 
+  async function extendVideoClip() {
+    if (!resultUrl || resultMediaType !== "video") return;
+    setGenerationError("");
+    try {
+      const anchorBlob = await new Promise((resolve, reject) => {
+        const vid = document.createElement("video");
+        vid.preload = "auto";
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.src = resultUrl;
+        const fail = () => reject(new Error("Could not extract the final frame from this video."));
+        vid.onerror = fail;
+        vid.onloadedmetadata = () => {
+          const targetTime = Number.isFinite(vid.duration) && vid.duration > 0.05
+            ? Math.max(0, vid.duration - 0.04)
+            : 0;
+          vid.currentTime = targetTime;
+        };
+        vid.onseeked = () => {
+          try {
+            const canvas = document.createElement("canvas");
+            canvas.width = vid.videoWidth || 832;
+            canvas.height = vid.videoHeight || 480;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob((b) => (b ? resolve(b) : fail()), "image/png");
+          } catch (e) {
+            reject(e);
+          }
+        };
+      });
+
+      const nextFile = new File([anchorBlob], "last-frame-anchor.png", { type: "image/png" });
+      changeFile(nextFile);
+      setSelectedModel("wan-2.2");
+      setMode("image-to-image");
+      setSettings((current) => ({
+        ...current,
+        seed: (Number(current.seed) + 1) % 4294967295,
+      }));
+      if (connected && activeBackendModel !== "wan-2.2") {
+        requestBackendModelSwitch("wan-2.2");
+      }
+      setTimeout(() => document.getElementById("prompt")?.focus(), 0);
+    } catch (err) {
+      setGenerationError(err.message || "Could not extract the last frame to extend the clip.");
+    }
+  }
+
   async function generate(event) {
     event.preventDefault();
     setGenerationError("");
@@ -637,14 +681,9 @@ function App() {
       if (isVideoModel) {
         formData.set("num_frames", String(settings.numFrames));
         formData.set("flow_shift", String(settings.flowShift));
-        if (mode === "text-to-image") {
-          const [vw, vh] = settings.videoSize.split("x").map(Number);
-          formData.set("width", String(vw));
-          formData.set("height", String(vh));
-        } else {
-          formData.set("video_tier", settings.videoTier);
-          formData.set("image", file);
-        }
+        formData.set("interpolate_2x", String(settings.interpolate2x));
+        formData.set("video_tier", settings.videoTier);
+        formData.set("image", file);
       } else if (mode === "text-to-image") {
         formData.set("width", String(settings.width));
         formData.set("height", String(settings.height));
@@ -769,7 +808,7 @@ function App() {
   const busy = generating || isSwitchingModel;
 
   const settingsSummaryText = isVideoModel
-    ? `${settings.numFrames} frames · ${settings.steps} steps`
+    ? `${settings.numFrames} frames · ${settings.interpolate2x ? "32 fps" : "16 fps"} · ${settings.steps} steps`
     : `LoRA ${settings.loraWeight} · ${settings.steps} steps`;
 
   return (
@@ -882,14 +921,21 @@ function App() {
               ["image-to-image", isVideoModel ? "Image to video" : "Image to image"],
               ["multi-reference", "Multi-image"],
             ].map(([value, label]) => {
-              const disabledTab = value === "multi-reference" && !currentModelConfig.supportsMultiRef;
+              const disabledTab =
+                (value === "multi-reference" && !currentModelConfig.supportsMultiRef) ||
+                (value === "text-to-image" && !currentModelConfig.supportsTextToMedia);
+              const disabledTitle = value === "multi-reference" && !currentModelConfig.supportsMultiRef
+                ? "Multi-image reference requires Qwen Image 2.1"
+                : value === "text-to-image" && !currentModelConfig.supportsTextToMedia
+                  ? "Generate a keyframe in Qwen 2.1 or FLUX.1 first, then click Animate ↗ for Wan 2.2 I2V-A14B"
+                  : undefined;
               return (
                 <button
                   className={`mode-tab ${mode === value ? "active" : ""}`}
                   key={value}
                   type="button"
                   disabled={disabledTab}
-                  title={disabledTab ? "Multi-image reference requires Qwen Image 2.1" : undefined}
+                  title={disabledTitle}
                   onClick={() => switchMode(value)}
                   aria-pressed={mode === value}
                 >
@@ -1075,23 +1121,13 @@ function App() {
 
               {isVideoModel ? (
                 <>
-                  {mode === "text-to-image" ? (
-                    <label>Video size
-                      <select name="videoSize" value={settings.videoSize} onChange={updateSetting}>
-                        {VIDEO_SIZES.map((opt) => (
-                          <option key={opt.value} value={opt.value}>{opt.label}</option>
-                        ))}
-                      </select>
-                    </label>
-                  ) : (
-                    <label>Resolution tier
-                      <select name="videoTier" value={settings.videoTier} onChange={updateSetting}>
-                        <option value="480p">480p · Fast (best for 5–10s)</option>
-                        <option value="720p">720p HD · Sharp (L4/A100)</option>
-                      </select>
-                    </label>
-                  )}
-                  <label>Clip length (16 fps)
+                  <label>Resolution tier
+                    <select name="videoTier" value={settings.videoTier} onChange={updateSetting}>
+                      <option value="480p">480p · Fast (preserves aspect)</option>
+                      <option value="720p">720p HD · Sharp (L4/A100)</option>
+                    </select>
+                  </label>
+                  <label>Clip length ({settings.interpolate2x ? "16 → 32 fps" : "16 fps"})
                     <select name="numFrames" value={settings.numFrames} onChange={updateSetting}>
                       {VIDEO_FRAME_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -1105,6 +1141,15 @@ function App() {
                       <option value={5}>5.0 · Crisp 720p</option>
                       <option value={7}>7.0 · High dynamic motion</option>
                     </select>
+                  </label>
+                  <label className="full-span checkbox-row">
+                    <input
+                      type="checkbox"
+                      name="interpolate2x"
+                      checked={settings.interpolate2x}
+                      onChange={updateSetting}
+                    />
+                    <span>Smooth 32 fps playback (2× GPU optical-flow pass)</span>
                   </label>
                   <label className="full-span checkbox-row">
                     <input
@@ -1213,21 +1258,23 @@ function App() {
                     ? "Grounding motion (VLM)…"
                     : progress.stage === "loading_model"
                       ? "Loading Wan 2.2 expert…"
-                      : progress.stage === "encoding_video"
-                        ? "Encoding MP4 · 100%"
-                        : progress.stage === "downloading"
-                          ? "Receiving file…"
-                          : progress.stage === "decoding" || progress.percent >= 100
-                            ? "Finalizing · 100%"
-                            : progress.stage === "denoising_high" && progress.step > 0
-                              ? `Motion expert · ${progress.percent}% (${progress.step}/${progress.total})`
-                              : progress.stage === "denoising_low" && progress.step > 0
-                                ? `Detail expert · ${progress.percent}% (${progress.step}/${progress.total})`
-                                : progress.step > 0
-                                  ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
-                                  : progress.stage === "queued"
-                                    ? "Waiting in queue…"
-                                    : "Preparing prompt · 0%"}
+                      : progress.stage === "interpolating"
+                        ? "Smoothing 32 fps · 98%"
+                        : progress.stage === "encoding_video"
+                          ? "Encoding MP4 · 100%"
+                          : progress.stage === "downloading"
+                            ? "Receiving file…"
+                            : progress.stage === "decoding" || progress.percent >= 100
+                              ? "Finalizing · 100%"
+                              : progress.step > 0 && progress.stage === "denoising_high"
+                                ? `Motion expert · ${progress.percent}% (${progress.step}/${progress.total})`
+                                : progress.step > 0 && progress.stage === "denoising_low"
+                                  ? `Detail expert · ${progress.percent}% (${progress.step}/${progress.total})`
+                                  : progress.step > 0
+                                    ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
+                                    : progress.stage === "queued"
+                                      ? "Waiting in queue…"
+                                      : "Preparing prompt · 0%"}
                 </span>
               </>
             ) : (
@@ -1254,6 +1301,17 @@ function App() {
                       title="Send generated keyframe to Wan 2.2 Image-to-Video"
                     >
                       Animate ↗
+                    </button>
+                  )}
+                  {resultMediaType === "video" && (
+                    <button
+                      type="button"
+                      className="secondary-action-btn"
+                      onClick={extendVideoClip}
+                      disabled={busy}
+                      title="Extract final frame as new Wan 2.2 starting keyframe to continue this shot"
+                    >
+                      Extend clip ↗
                     </button>
                   )}
                   <a

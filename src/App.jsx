@@ -28,14 +28,14 @@ const MODELS = [
   },
   {
     id: "wan-2.2",
-    label: "Wan 2.2 · Video (5B)",
-    kicker: "WAN 2.2 TI2V (5B) · TEXT & IMAGE TO VIDEO",
+    label: "Wan 2.2 · A14B Video (MoE)",
+    kicker: "WAN 2.2 A14B MOE · DUAL-STAGE VIDEO",
     mediaKind: "video",
     supportsMultiRef: false,
     hasLora: false,
     presets: {
-      "text-to-image": { steps: 30, guidance: 5.0, loraWeight: 1.0, strength: 0.75 },
-      "image-to-image": { steps: 35, guidance: 3.5, loraWeight: 1.0, strength: 0.75 },
+      "text-to-image": { steps: 30, guidance: 4.0, loraWeight: 1.0, strength: 0.75 },
+      "image-to-image": { steps: 30, guidance: 3.5, loraWeight: 1.0, strength: 0.75 },
     },
   },
 ];
@@ -43,17 +43,17 @@ const MODELS = [
 const VIDEO_SIZES = [
   { value: "832x480", label: "832 × 480 · Landscape 480p" },
   { value: "480x832", label: "480 × 832 · Portrait 480p" },
-  { value: "640x640", label: "640 × 640 · Square" },
-  { value: "1280x704", label: "1280 × 704 · Landscape 720p" },
-  { value: "704x1280", label: "704 × 1280 · Portrait 720p" },
+  { value: "640x640", label: "640 × 640 · Square 480p" },
+  { value: "1280x720", label: "1280 × 720 · Landscape 720p HD" },
+  { value: "720x1280", label: "720 × 1280 · Portrait 720p HD" },
 ];
 
 const VIDEO_FRAME_OPTIONS = [
-  { value: 49, label: "~2 sec (49 frames)" },
-  { value: 81, label: "~3.4 sec (81 frames)" },
-  { value: 121, label: "~5 sec (121 frames)" },
-  { value: 161, label: "~6.7 sec (161 frames)" },
-  { value: 241, label: "~10 sec (241 frames)" },
+  { value: 33, label: "~2 sec (33 frames)" },
+  { value: 49, label: "~3 sec (49 frames)" },
+  { value: 81, label: "~5 sec (81 frames)" },
+  { value: 121, label: "~7.5 sec (121 frames)" },
+  { value: 161, label: "~10 sec (161 frames)" },
 ];
 
 const MAX_REF_IMAGES = 6;
@@ -64,6 +64,7 @@ const INITIAL_SETTINGS = {
   videoSize: "832x480",
   videoTier: "480p",
   numFrames: 81,
+  flowShift: 0,
   steps: 25,
   guidance: 4,
   loraWeight: 1.0,
@@ -125,6 +126,7 @@ function ModeIcon({ mode, isVideo }) {
 
 const DEFAULT_ENDPOINT = (import.meta.env.VITE_API_URL || "").trim();
 const DEFAULT_API_KEY = (import.meta.env.VITE_API_KEY || "").trim();
+const DEFAULT_GEMINI_KEY = (import.meta.env.VITE_GEMINI_API_KEY || "").trim();
 
 function App() {
   const [selectedModel, setSelectedModel] = useState("qwen-2.1");
@@ -134,6 +136,12 @@ function App() {
   const [mode, setMode] = useState("text-to-image");
   const [settings, setSettings] = useState(INITIAL_SETTINGS);
   const [negativePrompt, setNegativePrompt] = useState("");
+  const [geminiKey, setGeminiKey] = useState(
+    () => DEFAULT_GEMINI_KEY || localStorage.getItem("im2im-gemini-key") || "",
+  );
+  const [serverHasGeminiKey, setServerHasGeminiKey] = useState(false);
+  const [autoEnhancePrompt, setAutoEnhancePrompt] = useState(false);
+  const [enhancingPrompt, setEnhancingPrompt] = useState(false);
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
   const [apiToken, setApiToken] = useState(DEFAULT_API_KEY);
   const [connected, setConnected] = useState(false);
@@ -166,6 +174,10 @@ function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("im2im-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("im2im-gemini-key", geminiKey);
+  }, [geminiKey]);
 
   useEffect(() => {
     if (!file) {
@@ -249,9 +261,11 @@ function App() {
   function handleModelChange(event) {
     const nextModelId = event.target.value;
     const nextModelObj = MODELS.find((m) => m.id === nextModelId) || MODELS[0];
-    const resolvedMode = !nextModelObj.supportsMultiRef && mode === "multi-reference"
-      ? "text-to-image"
-      : mode;
+    const resolvedMode = nextModelId === "wan-2.2"
+      ? "image-to-image"
+      : !nextModelObj.supportsMultiRef && mode === "multi-reference"
+        ? "text-to-image"
+        : mode;
 
     setSelectedModel(nextModelId);
     setGenerationError("");
@@ -280,6 +294,7 @@ function App() {
         const health = await res.json();
         if (!alive) return;
         if (health.gpu) setGpuName(health.gpu);
+        setServerHasGeminiKey(Boolean(health.has_gemini_key));
         if (health.switch_error) {
           setSwitchingTo("");
           setSwitchStage("");
@@ -417,6 +432,7 @@ function App() {
       }
       setEndpoint(baseUrl);
       setGpuName(health.gpu || "");
+      setServerHasGeminiKey(Boolean(health.has_gemini_key));
       if (health.active_model && MODELS.some((m) => m.id === health.active_model)) {
         setActiveBackendModel(health.active_model);
         setSelectedModel(health.active_model);
@@ -487,6 +503,82 @@ function App() {
     };
   }, [generating, endpoint, apiToken, settings.steps]);
 
+  async function runPromptEnhancement({ silentFallback = false } = {}) {
+    if (!connected || !endpoint) {
+      if (!silentFallback) setGenerationError("Connect to your Colab runtime first.");
+      return null;
+    }
+    if (mode === "image-to-image" && !file) {
+      if (!silentFallback) setGenerationError("Choose a starting frame first so the VLM can inspect it.");
+      return null;
+    }
+    if (mode !== "image-to-image" && !prompt.trim()) {
+      if (!silentFallback) setGenerationError("Write a short video idea first so the VLM can expand it.");
+      return null;
+    }
+
+    if (!silentFallback) setGenerationError("");
+    setEnhancingPrompt(true);
+    try {
+      const vlmForm = new FormData();
+      vlmForm.set("mode", mode);
+      vlmForm.set("prompt", prompt.trim());
+      if (geminiKey.trim()) vlmForm.set("gemini_api_key", geminiKey.trim());
+      if (mode === "image-to-image" && file) vlmForm.set("image", file);
+
+      const res = await fetch(`${endpoint}/enhance-prompt`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiToken.trim()}`,
+          "ngrok-skip-browser-warning": "true",
+        },
+        body: vlmForm,
+      });
+
+      if (!res.ok) {
+        const msg = await responseError(res);
+        if (res.status === 422 && silentFallback) {
+          return null;
+        }
+        throw new Error(msg);
+      }
+
+      const data = await res.json();
+      if (data.prompt) setPrompt(data.prompt);
+      if (data.negative_prompt) setNegativePrompt(data.negative_prompt);
+      return {
+        prompt: data.prompt || prompt.trim(),
+        negativePrompt: data.negative_prompt || negativePrompt.trim(),
+      };
+    } catch (err) {
+      if (!silentFallback) {
+        setGenerationError(err.message || "Failed to enhance prompt with Gemini VLM.");
+      }
+      return null;
+    } finally {
+      setEnhancingPrompt(false);
+    }
+  }
+
+  async function sendResultToVideo() {
+    if (!resultUrl || resultMediaType !== "image") return;
+    setGenerationError("");
+    try {
+      const res = await fetch(resultUrl);
+      const blob = await res.blob();
+      const nextFile = new File([blob], "keyframe.png", { type: blob.type || "image/png" });
+      changeFile(nextFile);
+      setSelectedModel("wan-2.2");
+      setMode("image-to-image");
+      applyPresets("wan-2.2", "image-to-image");
+      if (connected && activeBackendModel !== "wan-2.2") {
+        requestBackendModelSwitch("wan-2.2");
+      }
+    } catch (err) {
+      setGenerationError(err.message || "Could not prepare keyframe for video.");
+    }
+  }
+
   async function generate(event) {
     event.preventDefault();
     setGenerationError("");
@@ -494,7 +586,8 @@ function App() {
       setGenerationError("Connect to your Colab runtime first.");
       return;
     }
-    if (!prompt.trim()) {
+    const allowEmptyVlmPrompt = isVideoModel && mode === "image-to-image" && autoEnhancePrompt;
+    if (!prompt.trim() && !allowEmptyVlmPrompt) {
       setGenerationError("Write a prompt first.");
       return;
     }
@@ -507,46 +600,67 @@ function App() {
       return;
     }
 
-    const formData = new FormData();
-    formData.set("model", selectedModel);
-    formData.set("mode", mode);
-    formData.set("prompt", prompt.trim());
-    formData.set("negative_prompt", negativePrompt.trim());
-    formData.set("steps", String(settings.steps));
-    formData.set("guidance", String(settings.guidance));
-    formData.set("lora_weight", String(settings.loraWeight));
-    formData.set("strength", String(settings.strength));
-    formData.set("seed", String(settings.seed));
+    setGenerating(true);
+    setProgress({
+      percent: 0,
+      step: 0,
+      total: settings.steps,
+      stage: isVideoModel && autoEnhancePrompt ? "grounding_vlm" : "encoding",
+    });
 
-    if (isVideoModel) {
-      formData.set("num_frames", String(settings.numFrames));
-      if (mode === "text-to-image") {
-        const [vw, vh] = settings.videoSize.split("x").map(Number);
-        formData.set("width", String(vw));
-        formData.set("height", String(vh));
-      } else {
-        formData.set("video_tier", settings.videoTier);
-        formData.set("image", file);
+    try {
+      let effectivePrompt = prompt.trim();
+      let effectiveNegativePrompt = negativePrompt.trim();
+
+      if (isVideoModel && autoEnhancePrompt) {
+        const grounded = await runPromptEnhancement({ silentFallback: true });
+        if (grounded) {
+          effectivePrompt = grounded.prompt;
+          effectiveNegativePrompt = grounded.negativePrompt;
+        } else if (!effectivePrompt) {
+          throw new Error("Gemini's cloud filter declined this frame and no manual motion prompt was provided. Write a motion prompt to run directly on Wan 2.2.");
+        }
+        setProgress({ percent: 0, step: 0, total: settings.steps, stage: "encoding" });
       }
-    } else if (mode === "text-to-image") {
-      formData.set("width", String(settings.width));
-      formData.set("height", String(settings.height));
-    } else if (mode === "image-to-image") {
-      formData.set("image", file);
-    } else {
-      formData.set("lock_aspect", String(settings.lockAspect));
-      if (!settings.lockAspect) {
+
+      const formData = new FormData();
+      formData.set("model", selectedModel);
+      formData.set("mode", mode);
+      formData.set("prompt", effectivePrompt);
+      formData.set("negative_prompt", effectiveNegativePrompt);
+      formData.set("steps", String(settings.steps));
+      formData.set("guidance", String(settings.guidance));
+      formData.set("lora_weight", String(settings.loraWeight));
+      formData.set("strength", String(settings.strength));
+      formData.set("seed", String(settings.seed));
+
+      if (isVideoModel) {
+        formData.set("num_frames", String(settings.numFrames));
+        formData.set("flow_shift", String(settings.flowShift));
+        if (mode === "text-to-image") {
+          const [vw, vh] = settings.videoSize.split("x").map(Number);
+          formData.set("width", String(vw));
+          formData.set("height", String(vh));
+        } else {
+          formData.set("video_tier", settings.videoTier);
+          formData.set("image", file);
+        }
+      } else if (mode === "text-to-image") {
         formData.set("width", String(settings.width));
         formData.set("height", String(settings.height));
+      } else if (mode === "image-to-image") {
+        formData.set("image", file);
+      } else {
+        formData.set("lock_aspect", String(settings.lockAspect));
+        if (!settings.lockAspect) {
+          formData.set("width", String(settings.width));
+          formData.set("height", String(settings.height));
+        }
+        refItems.forEach((item) => {
+          formData.append("images", item.file);
+        });
       }
-      refItems.forEach((item) => {
-        formData.append("images", item.file);
-      });
-    }
 
-    setProgress({ percent: 0, step: 0, total: settings.steps, stage: "encoding" });
-    setGenerating(true);
-    try {
       const response = await fetch(`${endpoint}/generate`, {
         method: "POST",
         headers: {
@@ -721,6 +835,8 @@ function App() {
           <input
             id="colab-token"
             type="password"
+            autoComplete="new-password"
+            data-1p-ignore="true"
             placeholder="Colab API key"
             value={apiToken}
             onChange={(event) => {
@@ -901,7 +1017,20 @@ function App() {
             </div>
           )}
 
-          <label className="field-label" htmlFor="prompt">Your prompt</label>
+          <div className="field-label-row">
+            <label className="field-label" htmlFor="prompt">Your prompt</label>
+            {isVideoModel && (
+              <button
+                type="button"
+                className="prompt-action-btn"
+                onClick={() => runPromptEnhancement({ silentFallback: false })}
+                disabled={busy || enhancingPrompt || !connected || (mode === "image-to-image" ? !file : !prompt.trim())}
+                title="Inspect frame and rewrite into a grounded Wan 2.2 motion prompt via Gemini VLM"
+              >
+                {enhancingPrompt ? "Grounding motion…" : "✦ Ground motion (VLM)"}
+              </button>
+            )}
+          </div>
           <textarea
             id="prompt"
             value={prompt}
@@ -962,12 +1091,44 @@ function App() {
                       </select>
                     </label>
                   )}
-                  <label>Clip length (24 fps)
+                  <label>Clip length (16 fps)
                     <select name="numFrames" value={settings.numFrames} onChange={updateSetting}>
                       {VIDEO_FRAME_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
                       ))}
                     </select>
+                  </label>
+                  <label className="full-span">Flow shift (scheduler)
+                    <select name="flowShift" value={settings.flowShift} onChange={updateSetting}>
+                      <option value={0}>Auto (3.0 @ 480p · 5.0 @ 720p)</option>
+                      <option value={3}>3.0 · Smooth 480p</option>
+                      <option value={5}>5.0 · Crisp 720p</option>
+                      <option value={7}>7.0 · High dynamic motion</option>
+                    </select>
+                  </label>
+                  <label className="full-span checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={autoEnhancePrompt}
+                      onChange={(event) => setAutoEnhancePrompt(event.target.checked)}
+                    />
+                    <span>Auto-ground prompt with Gemini VLM before generating</span>
+                  </label>
+                  <label className="full-span">
+                    Gemini API key (Layer 1 VLM)
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      data-1p-ignore="true"
+                      value={geminiKey}
+                      onChange={(event) => setGeminiKey(event.target.value)}
+                      placeholder={
+                        serverHasGeminiKey
+                          ? "Loaded from Colab Secrets ✓ (optional override)"
+                          : "Paste Gemini API key (or set GEMINI_API_KEY in Colab Secrets)"
+                      }
+                      maxLength={256}
+                    />
                   </label>
                 </>
               ) : (
@@ -1048,17 +1209,25 @@ function App() {
                   style={{ width: `${progress.step === 0 ? 100 : Math.max(4, progress.percent)}%` }}
                 />
                 <span className="generate-progress-label">
-                  {progress.stage === "encoding_video"
-                    ? "Encoding MP4 · 100%"
-                    : progress.stage === "downloading"
-                      ? "Receiving file…"
-                      : progress.stage === "decoding" || progress.percent >= 100
-                        ? "Finalizing · 100%"
-                        : progress.step > 0
-                          ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
-                          : progress.stage === "queued"
-                            ? "Waiting in queue…"
-                            : "Preparing prompt · 0%"}
+                  {progress.stage === "grounding_vlm"
+                    ? "Grounding motion (VLM)…"
+                    : progress.stage === "loading_model"
+                      ? "Loading Wan 2.2 expert…"
+                      : progress.stage === "encoding_video"
+                        ? "Encoding MP4 · 100%"
+                        : progress.stage === "downloading"
+                          ? "Receiving file…"
+                          : progress.stage === "decoding" || progress.percent >= 100
+                            ? "Finalizing · 100%"
+                            : progress.stage === "denoising_high" && progress.step > 0
+                              ? `Motion expert · ${progress.percent}% (${progress.step}/${progress.total})`
+                              : progress.stage === "denoising_low" && progress.step > 0
+                                ? `Detail expert · ${progress.percent}% (${progress.step}/${progress.total})`
+                                : progress.step > 0
+                                  ? `Generating · ${progress.percent}% (${progress.step}/${progress.total})`
+                                  : progress.stage === "queued"
+                                    ? "Waiting in queue…"
+                                    : "Preparing prompt · 0%"}
                 </span>
               </>
             ) : (
@@ -1075,14 +1244,27 @@ function App() {
                   <span className="kicker">YOUR CREATION</span>
                   <h2>{resultMediaType === "video" ? "Ready to play" : "Ready to view"}</h2>
                 </div>
-                <a
-                  className="download-button"
-                  href={resultUrl}
-                  download={resultMediaType === "video" ? "im2im-video.mp4" : "im2im-result.png"}
-                  aria-label={`Download generated ${resultMediaType}`}
-                >
-                  ↓
-                </a>
+                <div className="result-actions">
+                  {resultMediaType === "image" && (
+                    <button
+                      type="button"
+                      className="secondary-action-btn"
+                      onClick={sendResultToVideo}
+                      disabled={busy}
+                      title="Send generated keyframe to Wan 2.2 Image-to-Video"
+                    >
+                      Animate ↗
+                    </button>
+                  )}
+                  <a
+                    className="download-button"
+                    href={resultUrl}
+                    download={resultMediaType === "video" ? "im2im-video.mp4" : "im2im-result.png"}
+                    aria-label={`Download generated ${resultMediaType}`}
+                  >
+                    ↓
+                  </a>
+                </div>
               </div>
               {resultMediaType === "video" ? (
                 <video

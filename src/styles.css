@@ -145,7 +145,30 @@ h1 > span { color: var(--accent); }
 .ref-add-tile span { font-size: 18px; line-height: 1; font-weight: 600; }
 .ref-add-tile small { font-size: 9px; color: var(--muted); }
 .ref-add-tile:hover { background: var(--accent-soft); }
+.field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 8px; }
+.field-label-row .field-label { margin: 0; }
 .field-label { display: block; margin: 0 0 8px; font-size: 11px; font-weight: 700; }
+.prompt-action-btn, .secondary-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color .15s, background .15s, opacity .15s;
+}
+.prompt-action-btn:hover:not(:disabled), .secondary-action-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.prompt-action-btn:disabled, .secondary-action-btn:disabled { opacity: .55; cursor: not-allowed; }
+.result-actions { display: flex; align-items: center; gap: 8px; }
 textarea { display: block; width: 100%; min-height: 122px; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 10px; outline: none; background: var(--surface-alt); color: var(--ink); font: 12px/1.6 "Segoe UI", ui-sans-serif, system-ui, sans-serif; }
 textarea:focus, .connect-form input:focus, .settings-grid input:focus, .settings-grid select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
 .settings { margin-top: 15px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
